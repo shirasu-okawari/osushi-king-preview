@@ -251,6 +251,7 @@ button:disabled { opacity: .35; cursor: default; }
 
 <footer id="statusbar"><span id="stats"></span><span>ドラッグ:回転 / ホイール:ズーム / ダブルクリック:リセット</span></footer>
 </div>
+<script src="scene-renderer.js"></script>
 <script>
 // ソフトウェア Z バッファレンダラ。
 // painter's algorithm (面ソート) はコプレーナ面・交差・長い面で必ず破綻パターンが
@@ -295,6 +296,8 @@ let comparisonSeries = "";
 let showSitting = false;
 let outfitStyle = "mixed";
 let guestKeys = [];
+let modelIndices = new Map(), sushiIds = [], plateIdInCatalog = -1;
+function modelIndex(key) { return modelIndices.get(key) ?? -1; }
 function outfitKey(key, slot=0) {
 	const suffix = outfitStyle === "mixed" ? ["","_basic","_dressed"][slot%3] : outfitStyle;
 	return key + suffix;
@@ -343,6 +346,13 @@ async function load(keepCur) {
 		if (res.status === 304) return;
 		if (!res.ok) throw Error(res.statusText);
 		DATA = BATCH ? await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).json() : await res.json();
+		modelIndices = new Map();
+		sushiIds = [];
+		DATA.models.forEach((m,i) => {
+			if (!modelIndices.has(m.key)) modelIndices.set(m.key,i);
+			if (m.cat === "sushi" && !m.servingVariant) sushiIds.push(i);
+		});
+		plateIdInCatalog = DATA.models.findIndex(m => m.name === "皿");
 		guestKeys = Object.keys(DATA.seated ?? {}).filter(key=>!key.endsWith("_basic") && !key.endsWith("_dressed"));
 		fixtureIds = Object.fromEntries(Object.entries(DATA.equipment?.fixtures ?? {}).flatMap(([id,spec])=>
 			spec.models.map(key=>[key,id])));
@@ -630,7 +640,7 @@ function buildTopLeft() {
 			}
 			const pairKey = DATA.models[cur].compareKey;
 			if (pairKey) {
-				const paired = DATA.models.findIndex(m => m.key === pairKey);
+				const paired = modelIndex(pairKey);
 				if (paired >= 0) crumb(pairKey.endsWith("_lowpoly") ? "改修版を見る" : "元モデルを見る", false, () => {
 				    cur = paired;
 				    slide = null;
@@ -950,7 +960,7 @@ function resize() {
 // =============================================================================
 
 function plateIndex() {
-	return DATA.models.findIndex(m => m.name === "皿");
+	return plateIdInCatalog;
 }
 
 // 一覧スケール: 実寸 (rs, cm) を単一の真実として表示比を導出する。
@@ -980,7 +990,7 @@ function carouselPlace(mi, slotX) {
 	// Compare both versions around the same pivot and at the same physical scale.
 	const pairKey = DATA.models[mi].compareKey;
 	if (pairKey) {
-		const paired = DATA.models.findIndex(m => m.key === pairKey);
+		const paired = modelIndex(pairKey);
 		if (paired >= 0) {
 			const other = bboxes[paired];
 			lo = lo.map((v, axis) => Math.min(v, other.lo[axis]));
@@ -1415,8 +1425,8 @@ function boxMesh(name, sx, sy, sz, color) {
 // Fit the same imported kitchen meshes as KitchenBuilder, with floor-based placement.
 function stationPart(out, key, center, size, degrees = 0) {
 	key = fixtureKey(key);
-	let mi = DATA.models.findIndex(m => m.key === key);
-	if (mi < 0 && key === "nigiri_bench") mi = DATA.models.findIndex(m => m.key === "prep_table");
+	let mi = modelIndex(key);
+	if (mi < 0 && key === "nigiri_bench") mi = modelIndex("prep_table");
 	if (mi < 0) return;
 	const source = DATA.models[mi], {lo, hi} = bboxes[mi];
 	const origin = [(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2];
@@ -1504,7 +1514,7 @@ function buildKitchen() {
 	if (specIdentity?.shopMenuWall) {
 		const [wx,wz] = specIdentity.shopMenuWall[sceneForm];
 		const prop = (key,x,y,z,size,yaw) => {
-			const it = groundInst(DATA.models.findIndex(m=>m.key===fixtureKey(key)),x,y,z,size,yaw);
+			const it = groundInst(modelIndex(fixtureKey(key)),x,y,z,size,yaw);
 			if (it) out.push(it);
 		};
 		prop("shop_menu",wx,1.14,wz,specIdentity.shopMenuWidth[equipmentLevel("shop_menu_refit")-1],0);
@@ -1538,7 +1548,7 @@ function buildKitchen() {
 		if (sceneForm==="medium" && DATA.equipment?.fixtures) {
 			out.push({model:boxMesh("会計台",1.3,.66,.5,[.50,.36,.22]),o:[4.05,-.07,3.52]},
 				{model:boxMesh("会計天板",1.4,.07,.6,[.62,.46,.30]),o:[4.05,.295,3.52]});
-			const till = groundInst(DATA.models.findIndex(m=>m.key===fixtureKey("register")),4.05,.33,3.44,.50,0);
+			const till = groundInst(modelIndex(fixtureKey("register")),4.05,.33,3.44,.50,0);
 			if (till) out.push(till);
 		}
 		for (const [x,y,z,w,h,d,tone] of layout?.woodDoor ?? []) {
@@ -1548,7 +1558,7 @@ function buildKitchen() {
 		}
 		return out;
 	}
-	const launch = DATA.models.findIndex(m => m.key === fixtureKey("order_launch"));
+	const launch = modelIndex(fixtureKey("order_launch"));
 	if (launch >= 0) {
 		for (const side of [-1,1]) {
 			out.push(groundInst(launch,side*(SERP.hx()+.14),.435,-1.47,.54,0));
@@ -1557,7 +1567,7 @@ function buildKitchen() {
 		}
 	}
 	if (sceneForm === "mega") {
-		const reader = DATA.models.findIndex(m => m.key === fixtureKey("fresh_reader"));
+		const reader = modelIndex(fixtureKey("fresh_reader"));
 		if (reader >= 0) out.push(groundInst(reader,0,-.4,SERP.zBack,equipmentLevel("reader_refit")===3?1.57:1.20,Math.PI/2));
 	}
 	const gz=SERP.glassZ();
@@ -1673,6 +1683,7 @@ function conveyor() {
 		faces.push([a,a+1,a+2,a+3,colors.indexOf("joint")]);
 	}
 	const model=finalizeModel("寿司レーン",verts,faces,colors.map(k=>equipmentLevel("belt_refit")<=1 ? spec.colors[k] : k==="skirt" ? skirt : k==="trim" ? skirt.map(v=>v+(1-v)*.22) : spec.colors[k]));
+	model.jointsFace = n*(rows.length-1);
 	model.updateJoints=phase=>{
 		const shift=(phase*n)%2;
 		for(let i=0;i<n;i+=2) {
@@ -1728,7 +1739,7 @@ function ensureProc() {
 // key でモデルを引き、propInst と同じ「最大辺=size にスケール + 接地/吊り下げ」を行う。
 function decorInst(d) {
 	if (!d || !d.key) return null;
-	const mi = DATA.models.findIndex(m => m.key === fixtureKey(d.key));
+	const mi = modelIndex(fixtureKey(d.key));
 	if (mi < 0) return null;
 	const b = bboxes[mi];
 	const maxDim = Math.max(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2], 1e-6);
@@ -1747,7 +1758,7 @@ function buildRestaurant() {
 
 	// 大型店は奥に深い専用ルーム (bg_restaurant_large)、通常店は共有ルーム (bg_restaurant)。
 	const bgKey = sceneForm === "mega" ? "bg_restaurant_mega" : !isLoopShop() ? "bg_restaurant_large" : sceneForm === "medium" && !ARCHIVE && !BATCH ? "bg_restaurant_medium" : "bg_restaurant";
-	let bgIdx = DATA.models.findIndex(m => m.key === bgKey);
+	let bgIdx = modelIndex(bgKey);
 	if (bgIdx < 0) bgIdx = DATA.models.findIndex(m => m.cat === "bg");   // フォールバック
 	// 大型店(蛇行)は俯瞰カメラで天井(背景モデルの y≈2.5 水平面)が邪魔なので、その面だけカリング。
 	if (bgIdx >= 0) inst.push(!isLoopShop() ? { mi: bgIdx, o: [0, -0.4, 0], cullY: 2.0 } : { mi: bgIdx, o: [0, -0.4, 0] });
@@ -1772,7 +1783,7 @@ function buildRestaurant() {
 		for (let i=1;i<route.length;i++) {
 			const [x,z] = route[i-1], dx = route[i][0]-x, dz = route[i][1]-z, length = Math.hypot(dx,dz);
 			if (distance <= length) {
-				const guest = DATA.models.findIndex(m => m.key === "customer");
+				const guest = modelIndex("customer");
 				if (guest>=0) inst.push({mi:guest,moving:true,s:.12,ry:Math.atan2(dx,dz),
 					o:[x+dx*distance/length,-.4,z+dz*distance/length]});
 				break;
@@ -1783,9 +1794,8 @@ function buildRestaurant() {
 
 	// 寿司皿 (等間隔でレーンを周回 + 自転、ネタ循環)。蛇行は経路が長いので皿数を増やす。
 	if (!isLoopShop() && !_serpLut) _serpLut = buildSerpLut();
-	const sushiIds = DATA.models.map((m, i) => i).filter(i => DATA.models[i].cat === "sushi" && !DATA.models[i].servingVariant);
 	const plateId = plateIndex();
-	const coverId = sceneForm === "loop" ? -1 : DATA.models.findIndex(m => m.key === fixtureKey("plate_dome"));
+	const coverId = sceneForm === "loop" ? -1 : modelIndex(fixtureKey("plate_dome"));
 	const dishCount = !isLoopShop()
 		? Math.min(48, Math.max(24, Math.round(_serpLen / 1.15))) : LANE.dishCount;
 	for (let k = 0; k < dishCount; k++) {
@@ -1804,7 +1814,7 @@ function buildRestaurant() {
 		const {p, tx, tz} = counterFrame((i+.5)/serviceBays);
 		for (const [key, , along, offset, size] of settings) {
 			const w = LANE.beltHW + offset;
-			push(groundInst(DATA.models.findIndex(m=>m.key===fixtureKey(key)), p[0]+tx*along-tz*w, LANE.counterTopY,
+			push(groundInst(modelIndex(fixtureKey(key)), p[0]+tx*along-tz*w, LANE.counterTopY,
 				p[2]+tz*along+tx*w, size, Math.atan2(-tz,tx)));
 		}
 	}
@@ -1814,7 +1824,7 @@ function buildRestaurant() {
 
 	// 職人 (1 人目、レーン中央手前)
 	// 職人は調理台の手前 (中央寄り) に立たせる → 職人 → 調理台 → ネタケース → レーン
-	const chefId = DATA.models.findIndex(m => m.key === (DATA.seated?.person_tourist_dressed ? outfitKey("chef",sceneForm==="loop"?1:0) : "chef"));
+	const chefId = modelIndex((DATA.seated?.person_tourist_dressed ? outfitKey("chef",sceneForm==="loop"?1:0) : "chef"));
 	if (chefId >= 0) for (const x of (sceneForm === "medium" ? [-1.33,0,1.33] : [0]))
 		inst.push({mi:chefId,o:[x,-.4,LANE.r-LANE.beltHW-.54-.22],s:.15});
 	const custId = DATA.models.findIndex(m => m.name === "客");
@@ -1930,7 +1940,7 @@ function showArrivingParty(inst,center,row) {
 			if (!model.bbox) model.bbox = finalizeModel("",model.verts,[],[]).bbox;
 			inst.push({model,o:[x,-.4+.405,pz],s:.12,ry:i?0:Math.PI,moving:true});
 		} else {
-			const mi = DATA.models.findIndex(m=>m.key===key);
+			const mi = modelIndex(key);
 			if (mi>=0) inst.push({mi,o:[x,-.4,pz],s:.12,ry,moving:true});
 		}
 	}
@@ -1942,7 +1952,7 @@ function buildSerpScene(inst, push) {
 	const RHX = sceneForm === "mega" ? 12.8 : 8.45, RBZ = -4.15 - (sceneForm === "mega" ? DATA.largeKitchen.megaBackExtension : 0);   // 大型店専用ルームの内壁 (make_background ZB_LARGE=-4.3 + WALL_T=0.15)
 	const custKeys = ["customer", "customer_child", "customer_large", "customer_slim",
 		"customer_elder", "customer_chubby", "customer_petite", "customer_toddler"];
-	let cidx = custKeys.map(k => DATA.models.findIndex(m => m.key === k)).filter(i => i >= 0);
+	let cidx = custKeys.map(k => modelIndex(k)).filter(i => i >= 0);
 	if (!cidx.length) { const c = DATA.models.findIndex(m => m.name === "客"); if (c >= 0) cidx = [c]; }
 	let cseq = 0;
 	const seat = (x, z, ry) => { if (cidx.length) inst.push({ mi: cidx[(cseq++) % cidx.length], o: [x, FLOOR, z], s: 0.12, ry }); };
@@ -1959,16 +1969,16 @@ function buildSerpScene(inst, push) {
 	// 各入り江: テーブル2行 (各行 2人掛け(左)+4人掛け(右)) + 着席客
 	const tier = DATA.largeKitchen?.boothTiers?.[0];
 	const key4 = (sceneForm === "mega" && tier?.mega4) || tier?.table4 || "table_set";
-	const t4 = DATA.models.findIndex(m => m.key === equipmentKey("table4","booth_refit",key4));
-	const t2 = DATA.models.findIndex(m => m.key === equipmentKey("table2","booth_refit",tier?.table2 || "table2_set"));
-	const chute = DATA.models.findIndex(m => m.key === fixtureKey("plate_chute"));
+	const t4 = modelIndex(equipmentKey("table4","booth_refit",key4));
+	const t2 = modelIndex(equipmentKey("table2","booth_refit",tier?.table2 || "table2_set"));
+	const chute = modelIndex(fixtureKey("plate_chute"));
 	const pockets = serpTableBlocks(), rows = tableRows();
 	for (const [col,blk] of pockets.entries()) {
 		const cx = blk.c[0];
 		for (const [row,rz] of rows.entries()) {
 			const x2 = cx - 1.05;   // 2人掛け (左)
 			const x4 = cx + 0.7;    // 4人掛け (右)
-			const tap = DATA.models.findIndex(m => m.key === fixtureKey("yutap"));
+			const tap = modelIndex(fixtureKey("yutap"));
 			for (const side of [-1,1]) for (const x of [x2,x4-.36,x4+.36])
 				push(groundInst(tap,x,FLOOR+.624,rz+side*.22,.18,side>0?0:Math.PI));
 			push(groundInst(chute,x2-.43,FLOOR+.624,rz,.72,Math.PI/2));
@@ -1987,21 +1997,21 @@ function buildSerpScene(inst, push) {
 
 	// 職人: 各入り江の真正面、front lane から 2 ブロック奥 (= 調理台のさらに 1 ブロック奥)。中央は置かない。
 	const uniform = sceneForm === "mega" ? "chef" : "chef_happi";
-	const chefId = DATA.models.findIndex(m => m.key === (DATA.seated?.person_tourist_dressed ? outfitKey(uniform,sceneForm==="mega"?2:0) : uniform));
+	const chefId = modelIndex((DATA.seated?.person_tourist_dressed ? outfitKey(uniform,sceneForm==="mega"?2:0) : uniform));
 	if (chefId >= 0) for (const blk of serpTableBlocks())
 		inst.push({ mi: chefId, o: [blk.c[0], FLOOR, bz-1.14-.30], s: 0.15 });
 	// バイト: 各入り江の奥、front lane から 4 ブロック奥 (= back lane のさらに 1 ブロック奥)。中央は置かない。
-	const baitoId = DATA.models.findIndex(m => m.key === (DATA.seated?.person_tourist_dressed ? outfitKey(sceneForm==="mega"?"person_worker":uniform,sceneForm==="mega"?0:2) : (sceneForm==="mega"?"person_worker":uniform)));
+	const baitoId = modelIndex((DATA.seated?.person_tourist_dressed ? outfitKey(sceneForm==="mega"?"person_worker":uniform,sceneForm==="mega"?0:2) : (sceneForm==="mega"?"person_worker":uniform)));
 	const crew = sceneForm === "mega" ? DATA.largeKitchen.megaStations.flatMap(station => station.crew)
 		: [-hx*.5,0,hx*.5].map(x => [x,zb-.78,0]);
 	if (baitoId >= 0) for (const [x,z,degrees] of crew)
 		inst.push({mi:baitoId,o:[x,FLOOR,z],s:sceneForm === "mega" ? .20 : .15,ry:degrees * Math.PI / 180});
 
 	// 裏口ドア (背面壁・右端)
-	push(flushBackInst(DATA.models.findIndex(m => m.key === fixtureKey("door")), RHX - 1.2, FLOOR, RBZ + 0.08, 1.9));
+	push(flushBackInst(modelIndex(fixtureKey("door")), RHX - 1.2, FLOOR, RBZ + 0.08, 1.9));
 
 	// 店内の壁際の棚 (左右)
-	const shelfId = DATA.models.findIndex(m => m.key === fixtureKey("wall_shelf"));
+	const shelfId = modelIndex(fixtureKey("wall_shelf"));
 	if (shelfId >= 0) for (const side of [-1, 1]) for (const sz of [2.6, 4.2])
 		push(groundInst(shelfId, side * (RHX - 0.28), FLOOR, sz, 1.5, side > 0 ? -Math.PI / 2 : Math.PI / 2));
 
@@ -2019,14 +2029,14 @@ function buildSerpScene(inst, push) {
 		const travel = phase<1.95 ? eased(phase/1.5) : 1-eased((phase-1.95)/1.15);
 		const z = start+(stop-start)*travel;
 		const key = "sushi_"+menu[(Math.floor(time/4.4)+i)%menu.length];
-		const plate = plateIndex(), sushi = DATA.models.findIndex(m => m.key === key);
+		const plate = plateIndex(), sushi = modelIndex(key);
 		if(plate>=0) inst.push({ moving:true, mi:plate,o:[x,.569,z],s:.112});
 		if(sushi>=0 && phase<1.95) inst.push({ moving:true, mi:sushi,o:[x,.625,z],s:.112});
 	}
 
 	// レジと店員も会計台と同じ向きに配置。
 	const till = cashierPose();
-	push(groundInst(DATA.models.findIndex(m => m.key === fixtureKey("register")),till.x-.08*Math.sin(till.ry),FLOOR+.73,till.z-.08*Math.cos(till.ry),.50,till.ry));
+	push(groundInst(modelIndex(fixtureKey("register")),till.x-.08*Math.sin(till.ry),FLOOR+.73,till.z-.08*Math.cos(till.ry),.50,till.ry));
 	seat(till.x-.45*Math.sin(till.ry),till.z-.45*Math.cos(till.ry),till.ry);
 
 	// 装飾プロップ (decor_layout.json の serp レイアウト) — 大型店専用・ループ店とは独立配置。
@@ -2130,13 +2140,22 @@ function sceneFraming() {
 //  描画
 // =============================================================================
 
+const gpuCanvas = document.createElement("canvas");
+gpuCanvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;image-rendering:pixelated";
+gpuCanvas.hidden = true;
+cv.after(gpuCanvas);
+let gpuRender;
+gpuCanvas.addEventListener("webglcontextlost", e => {
+	e.preventDefault();
+	gpuCanvas.hidden = true;
+	gpuRender = null;
+});
+gpuCanvas.addEventListener("webglcontextrestored", () => { gpuRender = undefined; });
 let staticFrame = null;
 function draw() {
 	resize();
 	if (!px32) return;  // resize がレイアウト未確定で初期化を見送った直後
-	px32.fill(BG);
-	zbuf.fill(-1e9);
-	if (!DATA) { ctx.putImageData(img, 0, 0); return; }
+	if (!DATA) { gpuCanvas.hidden = true; px32.fill(BG); ctx.putImageData(img, 0, 0); return; }
 
 	let inst = buildScene();
 	const b = viewMode === "scene" ? null : sceneBounds(inst);
@@ -2177,6 +2196,26 @@ function draw() {
 		return [x * scale + RES_W / 2, -(y0 * cp - z * sp) * scale + resH / 2, y0 * sp + z * cp];
 	};
 	lastProj = proj;   // gridPick (ホバー/クリック判定) とカメラを共有
+
+	if (viewMode === "scene" && !isLoopShop() && !editMode && !chk("wire").checked && !chk("grid").checked) {
+		try {
+			if (gpuRender === undefined) gpuRender = createRestaurantRenderer(gpuCanvas);
+			if (gpuRender) {
+				if (gpuCanvas.width !== RES_W) gpuCanvas.width = RES_W;
+				if (gpuCanvas.height !== resH) gpuCanvas.height = resH;
+				gpuRender(inst, c, scale, [cyw,syw,cp,sp], L, gameLight);
+				gpuCanvas.hidden = false;
+				staticFrame = null;
+				return;
+			}
+		} catch (error) {
+			console.warn("店内をCanvas 2D描画に切り替えます", error);
+			gpuRender = null;
+		}
+	}
+	gpuCanvas.hidden = true;
+	px32.fill(BG);
+	zbuf.fill(-1e9);
 
 	// 一覧: ホバー中の個別モデル以外を減光 (グループ強調は廃止)。分類は隣グループ減光(it.dim)を使う。
 	const pidx = chk("plate").checked ? plateIndex() : -1;
@@ -2979,7 +3018,7 @@ load(false).then(() => {
 	const key = params.get("model");
 	const tag = params.get("tag");
 	const activeKey = !ARCHIVE && key?.endsWith("_lowpoly") ? key.slice(0,-8) : key;
-    const index = activeKey && DATA ? DATA.models.findIndex(m => m.key === activeKey) : -1;
+    const index = activeKey && DATA ? modelIndex(activeKey) : -1;
 	if (params.get("view") === "scene") {
 		setWorkspace("scene");
 		if (["medium","serp","mega"].includes(params.get("form"))) setForm(params.get("form"));
