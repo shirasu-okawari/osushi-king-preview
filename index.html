@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>押忍！お寿司王 — CG ビューワ</title>
 <style>
+@font-face {
+  font-family: "DotGothic16";
+  src: url("fonts/DotGothic16-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+button, input, select, textarea { font-family: inherit; font-weight: inherit; }
 :root {
   --paper: #ffffff;
   --canvas: #ffffff;
@@ -18,7 +25,7 @@
   --tint: #eaeaea;
   accent-color: var(--accent);
 }
-body { margin: 0; font-family: -apple-system, "Hiragino Sans", sans-serif; background: var(--wash); color: var(--ink); overflow: hidden; }
+body { margin: 0; font-family: "DotGothic16", "Hiragino Sans", sans-serif; font-weight: 700; background: var(--wash); color: var(--ink); overflow: hidden; }
 button { background: var(--paper); color: var(--ink); border: 1px solid var(--edge); border-radius: 5px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
 button:hover { background: var(--hover); }
 button:disabled { opacity: .35; cursor: default; }
@@ -2423,7 +2430,7 @@ function draw() {
 	if (chk("dims").checked && viewMode === "single") {
 		const bb = currentPose(cur)?.bbox ?? bboxes[cur], lo = bb.lo, hi = bb.hi;
 		ctx.fillStyle = uiAccent;
-		ctx.font = "15px ui-monospace, Menlo, monospace";
+		ctx.font = "bold 15px DotGothic16, monospace";
 		ctx.fillText(
 			"W " + (hi[0] - lo[0]).toFixed(3) + "  H " + (hi[1] - lo[1]).toFixed(3) + "  D " + (hi[2] - lo[2]).toFixed(3), 8, 20);
 		ctx.fillText(
