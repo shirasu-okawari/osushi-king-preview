@@ -25,7 +25,12 @@ function createRestaurantRenderer(canvas) {
 		uniform vec3 center;
 		uniform vec2 projection, pixel;
 		out vec2 texcoord;
-		flat out vec3 tint, worldNormal, viewNormal;
+		uniform vec3 gameLight, light;
+		flat out vec3 tint, frontShade, backShade;
+		vec3 bandShade(float d) {
+			float band=floor(2.0*(.55+.45*max(0.0,d))+.5)*.5;
+			return mix(vec3(.70,.72,.85),vec3(1),band);
+		}
 		flat out int mode;
 		vec3 rotate(vec3 p, vec4 r) {
 			vec2 xz = vec2(r.x*p.x+r.y*p.z, -r.y*p.x+r.x*p.z);
@@ -35,31 +40,30 @@ function createRestaurantRenderer(canvas) {
 			vec3 world = worldSpace ? position : rotate(position, rotation)*offsetScale.w + offsetScale.xyz;
 			vec3 view = rotate(world-center,camera);
 			gl_Position = vec4(view.xy*projection+pixel, -view.z/64.0, 1.0);
-			worldNormal = worldSpace ? normal : rotate(normal,rotation);
-			viewNormal = rotate(worldNormal,camera);
+			vec3 worldNormal = worldSpace ? normal : rotate(normal,rotation);
+			if ((int(flags) & 1)!=0) {
+				float d=dot(worldNormal,gameLight);
+				frontShade=bandShade(d);
+				backShade=bandShade(-d);
+			} else {
+				vec3 n=rotate(worldNormal,camera);
+				frontShade=vec3(.45+.55*max(dot(n.z<0.0 ? -n : n,light),0.0));
+				backShade=frontShade;
+			}
 			tint=color; texcoord=vec2(uv.x,1.0-uv.y); mode=int(flags);
 		}`);
 	compile(gl.FRAGMENT_SHADER, `
 		precision highp float;
-		flat in vec3 worldNormal, viewNormal, tint;
+		flat in vec3 frontShade, backShade, tint;
 		flat in int mode;
 		in vec2 texcoord;
-		uniform vec3 gameLight, light;
 		uniform int height;
 		uniform bool hasTexture;
 		uniform sampler2D atlas;
 		out vec4 result;
 		void main() {
 			if ((mode & 2)!=0 && (int(gl_FragCoord.x)+3*(height-1-int(gl_FragCoord.y)))%6!=0) discard;
-			vec3 shade;
-			if ((mode & 1)!=0) {
-				float d = dot(gl_FrontFacing ? worldNormal : -worldNormal, gameLight);
-				float band=floor(2.0*(.55+.45*max(0.0,d))+.5)*.5;
-				shade=mix(vec3(.70,.72,.85),vec3(1),band);
-			} else {
-				vec3 n=viewNormal.z<0.0 ? -viewNormal : viewNormal;
-				shade=vec3(.45+.55*max(dot(n,light),0.0));
-			}
+			vec3 shade=gl_FrontFacing ? frontShade : backShade;
 			vec3 base=(mode & 4)!=0 && hasTexture ? texture(atlas,texcoord).rgb : tint;
 			result=vec4(floor(base*shade*255.0+.00001)/255.0,1);
 		}`);

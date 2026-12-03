@@ -1671,10 +1671,22 @@ function conveyor() {
 		const a=pts[(i+n-1)%n], b=pts[(i+1)%n], dx=b[0]-a[0], dz=b[2]-a[2], len=Math.hypot(dx,dz);
 		for(const [w,h] of rows) verts.push(point(pts[i],-dz/len,dx/len,w,h));
 	}
-	for(let i=0;i<n;i++) {
-		const j=(i+1)%n, a=i*rows.length, b=j*rows.length;
+	// Keep every curved cross-section. On straight runs the profile is constant,
+	// so a single quad per profile edge covers the same plane.
+	const rings=[];
+	for (let i=0;i<n;i++) {
+		const prev=(i+n-1)%n, next=(i+1)%n;
+		const straight=[0,rows.length-1].every(k=>{
+			const a=verts[prev*rows.length+k], b=verts[i*rows.length+k], c=verts[next*rows.length+k];
+			return Math.abs(a[0]+c[0]-2*b[0])<1e-9 && Math.abs(a[2]+c[2]-2*b[2])<1e-9;
+		});
+		if (!straight || i===0) rings.push(i);
+	}
+	for(let i=0;i<rings.length;i++) {
+		const a=rings[i]*rows.length, b=rings[(i+1)%rings.length]*rows.length;
 		for(let k=0;k<rows.length-1;k++) faces.push([a+k,b+k,b+k+1,a+k+1,colors.indexOf(rows[k][2])]);
 	}
+	const jointsFace=faces.length;
 	const strip=rows.findIndex(r=>r[2]==="plate");
 	const start=verts.length;
 	for(let i=0;i<n;i+=2) {
@@ -1683,7 +1695,7 @@ function conveyor() {
 		faces.push([a,a+1,a+2,a+3,colors.indexOf("joint")]);
 	}
 	const model=finalizeModel("寿司レーン",verts,faces,colors.map(k=>equipmentLevel("belt_refit")<=1 ? spec.colors[k] : k==="skirt" ? skirt : k==="trim" ? skirt.map(v=>v+(1-v)*.22) : spec.colors[k]));
-	model.jointsFace = n*(rows.length-1);
+	model.jointsFace = jointsFace;
 	model.updateJoints=phase=>{
 		const shift=(phase*n)%2;
 		for(let i=0;i<n;i+=2) {
