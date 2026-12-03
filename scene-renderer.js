@@ -2,8 +2,7 @@
 function createRestaurantRenderer(canvas) {
 	const gl = canvas.getContext("webgl2", {alpha:false, antialias:false, stencil:false});
 	if (!gl) return null;
-	const program = gl.createProgram();
-	function compile(type, source) {
+	function compile(program, type, source) {
 		const shader = gl.createShader(type);
 		gl.shaderSource(shader, "#version 300 es\n" + source);
 		gl.compileShader(shader);
@@ -11,7 +10,7 @@ function createRestaurantRenderer(canvas) {
 		gl.attachShader(program, shader);
 		gl.deleteShader(shader);
 	}
-	compile(gl.VERTEX_SHADER, `
+	const vertexSource = `
 		precision highp float;
 		layout(location=0) in vec3 position;
 		layout(location=1) in vec3 normal;
@@ -50,9 +49,13 @@ function createRestaurantRenderer(canvas) {
 				frontShade=vec3(.45+.55*max(dot(n.z<0.0 ? -n : n,light),0.0));
 				backShade=frontShade;
 			}
+			#ifdef SOLID
+			frontShade=floor(color*frontShade*255.0+.00001)/255.0;
+			backShade=floor(color*backShade*255.0+.00001)/255.0;
+			#endif
 			tint=color; texcoord=vec2(uv.x,1.0-uv.y); mode=int(flags);
-		}`);
-	compile(gl.FRAGMENT_SHADER, `
+		}`;
+	const fragmentSource = `
 		precision highp float;
 		flat in vec3 frontShade, backShade, tint;
 		flat in int mode;
@@ -62,19 +65,29 @@ function createRestaurantRenderer(canvas) {
 		uniform sampler2D atlas;
 		out vec4 result;
 		void main() {
+			#ifdef SOLID
+			result=vec4(gl_FrontFacing ? frontShade : backShade,1);
+			#else
 			if ((mode & 2)!=0 && (int(gl_FragCoord.x)+3*(height-1-int(gl_FragCoord.y)))%6!=0) discard;
 			vec3 shade=gl_FrontFacing ? frontShade : backShade;
 			vec3 base=(mode & 4)!=0 && hasTexture ? texture(atlas,texcoord).rgb : tint;
 			result=vec4(floor(base*shade*255.0+.00001)/255.0,1);
-		}`);
-	gl.linkProgram(program);
-	if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
-	gl.useProgram(program);
+			#endif
+		}`;
+	function makeProgram(solid) {
+		const program=gl.createProgram(), prefix=solid ? "#define SOLID\n" : "";
+		compile(program,gl.VERTEX_SHADER,prefix+vertexSource);
+		compile(program,gl.FRAGMENT_SHADER,prefix+fragmentSource);
+		gl.linkProgram(program);
+		if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+		const uniforms=Object.fromEntries(["worldSpace","camera","center","projection","pixel","gameLight","light","height","hasTexture"]
+			.map(name=>[name,gl.getUniformLocation(program,name)]));
+		return {program,uniforms};
+	}
+	const general=makeProgram(false), solid=makeProgram(true);
 	gl.enable(gl.DEPTH_TEST);
 	gl.disable(gl.DITHER);
 	gl.clearColor(1,1,1,1);
-	const uniforms = Object.fromEntries(["worldSpace","camera","center","projection","pixel","gameLight","light","height","hasTexture"]
-		.map(name => [name,gl.getUniformLocation(program,name)]));
 	const meshes = new Map(), textures = new Map();
 	// WebGL requires a complete sampler even for solid-color draws.
 	function uploadTexture(width,height,bytes) {
@@ -154,14 +167,16 @@ function createRestaurantRenderer(canvas) {
 		}
 		return {vertices:data.subarray(0,unique*stride),indices};
 	}
-	function uploadVertices(data,dynamic) {
+	function uploadVertices(data,dynamic,signs=null) {
 		const vao=gl.createVertexArray(), vertices=gl.createBuffer(), transforms=gl.createBuffer();
 		gl.bindVertexArray(vao);
 		gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
 		const indexed=dynamic ? null : indexVertices(data);
 		gl.bufferData(gl.ARRAY_BUFFER,indexed ? indexed.vertices : data,dynamic?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+		const mesh={vao,vertices,transforms,count:data.length/stride,previous:null};
 		let elements=null;
 		if (indexed) {
+			if (signs) groupDirections(mesh,indexed.vertices,indexed.indices,signs);
 			elements=gl.createBuffer();
 			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);
 			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indexed.indices,gl.STATIC_DRAW);
@@ -175,7 +190,8 @@ function createRestaurantRenderer(canvas) {
 		gl.bindBuffer(gl.ARRAY_BUFFER,transforms);
 		attribute(5,4,8,0); attribute(6,4,8,4);
 		gl.vertexAttribDivisor(5,1); gl.vertexAttribDivisor(6,1);
-		return {vao,vertices,transforms,elements,count:data.length/stride,previous:null};
+		mesh.elements=elements;
+		return mesh;
 	}
 	function releaseMesh(mesh) {
 		gl.deleteVertexArray(mesh.vao);
@@ -191,6 +207,89 @@ function createRestaurantRenderer(canvas) {
 			it.ry===old.ry && it.rx===old.rx && it.cullY===old.cullY &&
 			it.o.every((v,i)=>v===old.o[i]);
 	}
+	// Only a closed, consistently wound opaque shell can hide its far side.
+	// Open panels, cutaway rooms and patterned glass stay double-sided.
+	const shellCache=new WeakMap();
+	function shellSigns(model) {
+		if (shellCache.has(model)) return shellCache.get(model);
+		const faces=model.faces, edges=new Map(), neighbours=faces.map(()=>[]);
+		const valid=faces.map(face=>model.mats[face[4]].length===3);
+		for (let i=0;i<faces.length;i++) {
+			const face=faces[i], n=face[3]<0?3:4;
+			for (let j=0;j<n;j++) {
+				const a=face[j], b=face[(j+1)%n], key=Math.min(a,b)*model.verts.length+Math.max(a,b);
+				if (!edges.has(key)) edges.set(key,[]);
+				edges.get(key).push({i,forward:a<b});
+			}
+		}
+		for (const edge of edges.values()) {
+			const paired=edge.length===2 && edge[0].forward!==edge[1].forward;
+			for (const face of edge) {
+				if (!paired) valid[face.i]=false;
+				for (const other of edge) if (face.i!==other.i) neighbours[face.i].push(other.i);
+			}
+		}
+		const signs=new Int8Array(faces.length), visited=new Uint8Array(faces.length);
+		for (let i=0;i<faces.length;i++) {
+			if (visited[i]) continue;
+			let closed=true, volume=0;
+			const group=[i];
+			visited[i]=1;
+			for (let j=0;j<group.length;j++) {
+				const id=group[j], f=faces[id], a=model.verts[f[0]];
+				closed=closed && valid[id];
+				for (let k=1;k<(f[3]<0?2:3);k++) {
+					const b=model.verts[f[k]], c=model.verts[f[k+1]];
+					volume+=a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]);
+				}
+				for (const next of neighbours[id]) if (!visited[next]) { visited[next]=1; group.push(next); }
+			}
+			if (closed && Math.abs(volume)>1e-10) for (const id of group) signs[id]=Math.sign(volume);
+		}
+		shellCache.set(model,signs);
+		return signs;
+	}
+
+	// Split the index buffer by outward direction. A whole range can be skipped
+	// when the viewing direction puts even its least-aligned triangle behind it.
+	function groupDirections(mesh,data,indices,signs) {
+		const groups=new Map();
+		for (let i=0;i<indices.length;i+=3) {
+			let key=0, direction=null;
+			const sign=signs[i/3];
+			if (sign) {
+				const a=indices[i]*stride,b=indices[i+1]*stride,c=indices[i+2]*stride;
+				const x=data[b]-data[a],y=data[b+1]-data[a+1],z=data[b+2]-data[a+2];
+				const u=data[c]-data[a],v=data[c+1]-data[a+1],w=data[c+2]-data[a+2];
+				const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u, len=Math.hypot(nx,ny,nz);
+				if (len>1e-12) {
+					direction=[nx*sign/len,ny*sign/len,nz*sign/len];
+					const cell=direction.map(n=>Math.round(n*2)+2);
+					key=1+cell[0]+5*cell[1]+25*cell[2];
+				}
+			}
+			const opaque=(data[indices[i]*stride+11]&6)===0;
+			if (!opaque) key+=128;
+			if (!groups.has(key)) groups.set(key,{axis:direction,opaque,spread:0,items:[]});
+			const g=groups.get(key);
+			if (direction) g.spread=Math.max(g.spread,Math.hypot(...direction.map((n,j)=>n-g.axis[j])));
+			g.items.push(indices[i],indices[i+1],indices[i+2]);
+		}
+		mesh.ranges=[];
+		// A near-plane cut can expose the inside of an otherwise closed object.
+		mesh.bound=0;
+		for (let i=0;i<data.length;i+=stride) {
+			mesh.bound=Math.max(mesh.bound,data[i]**2+data[i+1]**2+data[i+2]**2);
+		}
+		mesh.bound=Math.sqrt(mesh.bound);
+		let start=0;
+		for (const {axis,opaque,spread,items} of groups.values()) {
+			indices.set(items,start);
+			mesh.ranges.push({axis,opaque,spread,start,count:items.length});
+			start+=items.length;
+		}
+	}
+
 	function updateFixed(items) {
 		if (items.length===fixedLayout.length && items.every((it,i)=>samePlacement(it,fixedLayout[i]))) return;
 		for (const {mesh} of fixedBatches) releaseMesh(mesh);
@@ -205,15 +304,20 @@ function createRestaurantRenderer(canvas) {
 		for (const [source,group] of byTexture) {
 			const faces=group.reduce((n,it)=>n+(it.model||DATA.models[it.mi]).faces.length,0);
 			const data=new Float32Array(faces*6*stride);
+			const signs=[];
 			let end=0;
 			for (const it of group) {
 				const model=it.model || DATA.models[it.mi];
+				const shell=it.cullY==null && (it.s??1)>0 ? shellSigns(model) : null;
 				const start=end, cy=Math.cos(it.ry||0),sy=Math.sin(it.ry||0);
 				const cx=Math.cos(it.rx||0),sx=Math.sin(it.rx||0);
 				for (let fi=0;fi<model.faces.length;fi++) {
 					const f=model.faces[fi];
 					if (it.cullY!=null && f.slice(0,4).every(i=>i<0||model.verts[i][1]>=it.cullY)) continue;
 					end=writeFace(model,fi,data,end);
+					const sign=shell?.[fi] || 0;
+					signs.push(sign);
+					if (f[3]>=0) signs.push(sign);
 				}
 				const scale=it.s||1;
 				for (let k=start;k<end;k+=stride) {
@@ -224,7 +328,7 @@ function createRestaurantRenderer(canvas) {
 					for (let j=0;j<3;j++) data[k+j]=data[k+j]*scale+it.o[j];
 				}
 			}
-			const mesh=uploadVertices(data.subarray(0,end),false);
+			const mesh=uploadVertices(data.subarray(0,end),false,signs);
 			gl.bindBuffer(gl.ARRAY_BUFFER,mesh.transforms);
 			gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,0,1,1,0,1,0]),gl.STATIC_DRAW);
 			fixedBatches.push({source,mesh});
@@ -234,11 +338,16 @@ function createRestaurantRenderer(canvas) {
 		const w=canvas.width,h=canvas.height;
 		gl.viewport(0,0,w,h);
 		gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-		gl.uniform4fv(uniforms.camera,camera); gl.uniform3fv(uniforms.center,c);
-		gl.uniform2f(uniforms.projection,2*scale/w,2*scale/h);
-		gl.uniform2f(uniforms.pixel,1/w,-1/h); // CPU samples integer pixel locations.
-		gl.uniform1i(uniforms.height,h);
-		gl.uniform3fv(uniforms.light,light); gl.uniform3fv(uniforms.gameLight,gameLight);
+		let uniforms;
+		function use(shader) {
+			gl.useProgram(shader.program);
+			uniforms=shader.uniforms;
+			gl.uniform4fv(uniforms.camera,camera); gl.uniform3fv(uniforms.center,c);
+			gl.uniform2f(uniforms.projection,2*scale/w,2*scale/h);
+			gl.uniform2f(uniforms.pixel,1/w,-1/h); // CPU samples integer pixel locations.
+			gl.uniform1i(uniforms.height,h);
+			gl.uniform3fv(uniforms.light,light); gl.uniform3fv(uniforms.gameLight,gameLight);
+		}
 		const groups=new Map(), fixed=[];
 		for (const it of inst) {
 			if (!it.moving) { fixed.push(it); continue; }
@@ -261,11 +370,27 @@ function createRestaurantRenderer(canvas) {
 			gl.uniform1i(uniforms.hasTexture,source?1:0);
 		}
 		updateFixed(fixed);
-		gl.uniform1i(uniforms.worldSpace,1);
-		for (const {source,mesh} of fixedBatches) {
-			bindTexture(texes[source]);
-			gl.bindVertexArray(mesh.vao);
-			gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_INT,0);
+		const dx=-camera[1]*camera[2], dy=camera[3], dz=camera[0]*camera[2];
+		for (const shader of [solid,general]) {
+			use(shader);
+			gl.uniform1i(uniforms.worldSpace,1);
+			for (const {source,mesh} of fixedBatches) {
+				if (shader===general) bindTexture(texes[source]);
+				gl.bindVertexArray(mesh.vao);
+				const canCull=mesh.bound-(c[0]*dx+c[1]*dy+c[2]*dz)<64;
+				let first=0, length=0;
+				for (const {axis,opaque,spread,start,count} of mesh.ranges) {
+					if (opaque!==(shader===solid)) continue;
+					if (canCull && axis && axis[0]*dx+axis[1]*dy+axis[2]*dz < -spread-1e-5) continue;
+					if (first+length!==start) {
+						if (length) gl.drawElements(gl.TRIANGLES,length,gl.UNSIGNED_INT,first*4);
+						first=start;
+						length=0;
+					}
+					length+=count;
+				}
+				if (length) gl.drawElements(gl.TRIANGLES,length,gl.UNSIGNED_INT,first*4);
+			}
 		}
 		gl.uniform1i(uniforms.worldSpace,0);
 		for (const [model,items] of groups) {
