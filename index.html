@@ -1433,6 +1433,7 @@ function stationPart(out, key, center, size, degrees = 0) {
 	const scale = size.map((v,i) => v / (hi[i]-lo[i]));
 	const verts = source.verts.map(p => p.map((v,i) => (v-origin[i])*scale[i]));
 	const model = finalizeModel(key, verts, source.faces, source.mats);
+	model.solidWinding = source.solidWinding;
 	if (source.normals) {
 		model.normals = source.normals.map(n => {
 			const v = n.map((x,i) => x/scale[i]), len = Math.hypot(...v) || 1;

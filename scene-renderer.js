@@ -212,6 +212,12 @@ function createRestaurantRenderer(canvas) {
 	const shellCache=new WeakMap();
 	function shellSigns(model) {
 		if (shellCache.has(model)) return shellCache.get(model);
+		// Authored winding survives removal of faces enclosed by another opaque part.
+		if (model.solidWinding===1 || model.solidWinding===-1) {
+			const signs=new Int8Array(model.faces.length).fill(model.solidWinding);
+			shellCache.set(model,signs);
+			return signs;
+		}
 		const faces=model.faces, edges=new Map(), neighbours=faces.map(()=>[]);
 		const valid=faces.map(face=>model.mats[face[4]].length===3);
 		for (let i=0;i<faces.length;i++) {
